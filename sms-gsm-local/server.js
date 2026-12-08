@@ -19,7 +19,7 @@ const MAX_GLOBAL_PER_HOUR = 10;
 const MAX_PER_NUMBER_PER_HOUR = 3;
 
 function validNumber(v) {
-  return typeof v === "string" && /^\\+[1-9]\\d{7,14}$/.test(v);
+  return typeof v === "string" && /^\+[1-9]\d{7,14}$/.test(v);
 }
 function record(event) {
   events.unshift({ at: new Date().toISOString(), ...event });
