@@ -3,15 +3,41 @@
 <style>
 :root{color-scheme:dark;font:15px system-ui,Arial;background:#0b1020;color:#e8edf7}*{box-sizing:border-box}body{margin:0;padding:28px 16px}main{max-width:760px;margin:auto}h1{font-size:28px;margin:0 0 8px}.muted{color:#9eacc4;line-height:1.5}.panel{background:#151e33;border:1px solid #2b3a58;border-radius:16px;padding:20px;margin:16px 0}label{display:block;margin:14px 0 6px}input,textarea{width:100%;padding:12px;border:1px solid #394b6d;border-radius:9px;background:#0d1528;color:#fff;font:inherit}textarea{min-height:90px;resize:vertical}button{margin-top:16px;padding:12px 18px;border:0;border-radius:9px;background:#7894ff;color:#071020;font-weight:700;cursor:pointer}.status{color:#9de3bd;font-weight:700}.event{padding:10px 0;border-bottom:1px solid #2b3a58;overflow-wrap:anywhere}code{color:#c6d4ff}
 </style></head><body><main>
-<h1>Local GSM SMS Console</h1><p class="muted">Локальная панель для GSM-модема с SIM-картой. Не использует Twilio. Сервер доступен только на этом компьютере.</p>
+<h1>Local GSM SMS Console</h1><p class="muted">Локальная панель для GSM-модема с SIM-картой. Сервер доступен только на этом компьютере.</p>
 <section class="panel"><div>Режим: <span id="mode" class="status">загрузка…</span></div><div class="muted" id="counter"></div>
 <label for="to">Тестовый номер</label><input id="to" placeholder="+491234567890">
 <label for="message">Текст сообщения</label><textarea id="message" maxlength="300">Тестовое сообщение с моего GSM-модема.</textarea>
-<button id="send">Отправить одно тестовое SMS</button><p class="muted">Перед реальной отправкой номер должен быть указан в ALLOWED_NUMBERS в локальном .env. Ограничение: до 3 сообщений на номер в час и до 10 всего в час.</p><div id="result" role="status"></div></section>
+<button id="send">Отправить одно тестовое SMS</button><p class="muted">Номер должен быть заранее указан в ALLOWED_NUMBERS. Ограничение: до 3 сообщений на номер в час и до 10 всего в час.</p><div id="result" role="status"></div></section>
 <section class="panel"><h2>Журнал</h2><div id="events" class="muted">Пока пусто</div></section>
 </main><script>
 const el=id=>document.getElementById(id);
-async function refresh(){try{const r=await fetch('/api/status');const d=await r.json();el('mode').textContent=d.mode==='gammu'?'GSM-модем':'Симуляция';el('counter').textContent='Принято модемом за последний час: '+d.sentToModemLastHour+' · ' + d.note;el('events').innerHTML=d.recentEvents.length?d.recentEvents.map(x=>'<div class="event"><b>'+x.status+'</b> · '+x.to+'<br><span class="muted">'+x.at+'</span></div>').join(''):'Пока пусто';}catch{el('mode').textContent='сервер недоступен'}}
-el('send').onclick=async()=>{el('result').textContent='Обработка…';try{const r=await fetch('/api/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({to:el('to').value.trim(),message:el('message').value})});const d=await r.json();el('result').textContent=r.ok?(d.submitted?'Модем принял сообщение. Доставка на телефон ещё не подтверждена.':'Симуляция: сообщение не отправлялось.'):(d.error||'Ошибка');await refresh()}catch{el('result').textContent='Не удалось связаться с локальным сервером.'}};
+async function refresh(){
+  try{
+    const response=await fetch('/api/status'); if(!response.ok) throw new Error('status');
+    const data=await response.json();
+    el('mode').textContent=data.mode==='gammu'?'GSM-модем':'Симуляция';
+    el('counter').textContent='Передано модему за последний час: '+data.sentToModemLastHour+' из '+data.limits.totalPerHour+'. '+data.note;
+    const host=el('events'); host.replaceChildren();
+    if(!data.recentEvents.length){host.textContent='Пока пусто';return;}
+    for(const event of data.recentEvents){
+      const row=document.createElement('div'); row.className='event';
+      const status=document.createElement('b'); status.textContent=event.status;
+      const number=document.createElement('span'); number.textContent=' · '+event.to;
+      const time=document.createElement('div'); time.className='muted'; time.textContent=event.at;
+      const detail=document.createElement('div'); detail.className='muted'; detail.textContent=event.detail||'';
+      row.append(status,number,time,detail); host.append(row);
+    }
+  }catch{el('mode').textContent='сервер недоступен'}
+}
+el('send').onclick=async()=>{
+  const button=el('send'); button.disabled=true; el('result').textContent='Обработка…';
+  try{
+    const response=await fetch('/api/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({to:el('to').value.trim(),message:el('message').value})});
+    const data=await response.json();
+    el('result').textContent=response.ok?(data.submitted?'Модем принял сообщение. Доставка на телефон ещё не подтверждена.':'Симуляция: сообщение не отправлялось.'):(data.error||'Ошибка');
+    await refresh();
+  }catch{el('result').textContent='Не удалось связаться с локальным сервером.'}
+  finally{button.disabled=false}
+};
 refresh();setInterval(refresh,5000);
 </script></body></html>
