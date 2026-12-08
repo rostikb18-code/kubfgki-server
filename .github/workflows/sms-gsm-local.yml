@@ -19,6 +19,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
+          cache: npm
+          cache-dependency-path: sms-gsm-local/package-lock.json
       - run: npm install --ignore-scripts
       - run: node --check server.js
+      - run: npm test
       - run: node -e "const p=require('./package.json'); if(p.engines.node !== '>=20') process.exit(1); console.log('package metadata OK')"
