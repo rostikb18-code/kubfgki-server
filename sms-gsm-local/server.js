@@ -14,22 +14,68 @@ const allowed = new Set(String(process.env.ALLOWED_NUMBERS || "").split(",").map
 const events = [];
 const sends = new Map();
 const globalSends = [];
+const HOUR_MS = 60 * 60 * 1000;
+const MAX_GLOBAL_PER_HOUR = 10;
+const MAX_PER_NUMBER_PER_HOUR = 3;
 
-function validNumber(v) { return typeof v === "string" && /^\+[1-9]\d{7,14}$/.test(v); }
+function validNumber(v) {
+  return typeof v === "string" && /^\\+[1-9]\\d{7,14}$/.test(v);
+}
 function record(event) {
   events.unshift({ at: new Date().toISOString(), ...event });
   if (events.length > 100) events.length = 100;
 }
-function trim(times) {
-  const cutoff = Date.now() - 60 * 60 * 1000;
-  while (times.length && times[0] < cutoff) times.shift();
+function trim(times, now = Date.now()) {
+  const cutoff = now - HOUR_MS;
+  while (times.length && times[0] <= cutoff) times.shift();
+}
+function reserveSlot(to, now = Date.now()) {
+  trim(globalSends, now);
+  for (const [number, timestamps] of sends) {
+    trim(timestamps, now);
+    if (timestamps.length === 0) sends.delete(number);
+  }
+  const perNumber = sends.get(to) || [];
+  if (globalSends.length >= MAX_GLOBAL_PER_HOUR || perNumber.length >= MAX_PER_NUMBER_PER_HOUR) {
+    return null;
+  }
+  // Reserve synchronously before any await, preventing concurrent requests bypassing limits.
+  const reservation = { to, at: now };
+  globalSends.push(now);
+  perNumber.push(now);
+  sends.set(to, perNumber);
+  return reservation;
+}
+function rollbackSlot(reservation) {
+  if (!reservation) return;
+  const removeOne = list => {
+    const index = list.indexOf(reservation.at);
+    if (index !== -1) list.splice(index, 1);
+  };
+  removeOne(globalSends);
+  const perNumber = sends.get(reservation.to);
+  if (perNumber) {
+    removeOne(perNumber);
+    if (perNumber.length === 0) sends.delete(reservation.to);
+  }
 }
 function runGammu(to, message) {
   return new Promise((resolve, reject) => {
-    execFile(GAMMU_BIN, ["sendsms", "TEXT", to, "-text", message], { timeout: 25000, windowsHide: true }, (error, stdout, stderr) => {
-      if (error) return reject(new Error("Gammu could not submit the message to the modem."));
-      resolve(String(stdout || stderr || "Accepted by local modem").slice(0, 500));
-    });
+    execFile(
+      GAMMU_BIN,
+      ["sendsms", "TEXT", to, "-unicode", "-text", message],
+      { timeout: 25000, windowsHide: true, encoding: "utf8", maxBuffer: 16 * 1024 },
+      (error, stdout, stderr) => {
+        if (error) {
+          const detail = String(stderr || stdout || error.message).trim().slice(0, 300);
+          console.error("[gammu] submission failed:", detail);
+          return reject(new Error("Gammu не смог передать сообщение модему. Проверь подключение и журнал сервера."));
+        }
+        // stderr may contain non-fatal diagnostics; the exit code is authoritative.
+        const detail = String(stdout || stderr || "Команда Gammu завершилась успешно.").trim().slice(0, 300);
+        resolve(detail || "Команда Gammu завершилась успешно.");
+      }
+    );
   });
 }
 app.get("/api/status", (_req, res) => {
@@ -39,37 +85,38 @@ app.get("/api/status", (_req, res) => {
     modemSendingEnabled: MODE === "gammu",
     sentToModemLastHour: globalSends.length,
     recentEvents: events.slice(0, 30),
-    note: "A successful Gammu command means modem submission, not confirmed handset delivery."
+    limits: { perNumberPerHour: MAX_PER_NUMBER_PER_HOUR, totalPerHour: MAX_GLOBAL_PER_HOUR },
+    note: "Успешная команда Gammu означает передачу SMS модему, но не подтверждает доставку на телефон."
   });
 });
 app.post("/api/send", async (req, res) => {
   const { to, message } = req.body || {};
-  if (!validNumber(to)) return res.status(400).json({ error: "Укажи номер в формате +491234567890." });
+  if (!validNumber(to)) return res.status(400).json({ error: "Укажи номер в международном формате, например +491234567890." });
   if (!allowed.has(to)) return res.status(403).json({ error: "Номер отсутствует в локальном ALLOWED_NUMBERS." });
   if (typeof message !== "string" || !message.trim() || message.length > 300) {
     return res.status(400).json({ error: "Текст должен содержать 1–300 символов." });
-  }
-  trim(globalSends);
-  const perNumber = sends.get(to) || [];
-  trim(perNumber);
-  if (globalSends.length >= 10 || perNumber.length >= 3) {
-    return res.status(429).json({ error: "Достигнут тестовый лимит: 10 отправок в час всего и 3 на номер в час." });
   }
   if (MODE !== "gammu") {
     record({ type: "SIMULATION", to, status: "not_sent", detail: "Симуляция: SMS не отправлялось." });
     return res.json({ ok: true, mode: MODE, submitted: false, status: "simulated_not_sent" });
   }
+  const reservation = reserveSlot(to);
+  if (!reservation) {
+    return res.status(429).json({ error: "Достигнут тестовый лимит: 3 отправки на номер в час и 10 всего в час." });
+  }
   try {
     const output = await runGammu(to, message.trim());
-    const now = Date.now();
-    globalSends.push(now); perNumber.push(now); sends.set(to, perNumber);
     record({ type: "GSM_MODEM", to, status: "submitted_to_modem", detail: output });
     res.json({ ok: true, submitted: true, status: "submitted_to_modem", detail: output });
-  } catch (e) {
-    record({ type: "GSM_MODEM", to, status: "failed", detail: e.message });
-    res.status(502).json({ error: e.message });
+  } catch (error) {
+    rollbackSlot(reservation);
+    record({ type: "GSM_MODEM", to, status: "failed", detail: error.message });
+    res.status(502).json({ error: error.message });
   }
 });
-app.listen(PORT, "127.0.0.1", () => {
-  console.log(`Local GSM SMS console: http://127.0.0.1:${PORT} (mode: ${MODE})`);
-});
+if (require.main === module) {
+  app.listen(PORT, "127.0.0.1", () => {
+    console.log(`Local GSM SMS console: http://127.0.0.1:${PORT} (mode: ${MODE})`);
+  });
+}
+module.exports = { app, validNumber, trim, reserveSlot, rollbackSlot, sends, globalSends, events };
