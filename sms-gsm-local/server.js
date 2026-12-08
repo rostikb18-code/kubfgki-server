@@ -36,10 +36,7 @@ function reserveSlot(to, now = Date.now()) {
     if (timestamps.length === 0) sends.delete(number);
   }
   const perNumber = sends.get(to) || [];
-  if (globalSends.length >= MAX_GLOBAL_PER_HOUR || perNumber.length >= MAX_PER_NUMBER_PER_HOUR) {
-    return null;
-  }
-  // Reserve synchronously before any await, preventing concurrent requests bypassing limits.
+  if (globalSends.length >= MAX_GLOBAL_PER_HOUR || perNumber.length >= MAX_PER_NUMBER_PER_HOUR) return null;
   const reservation = { to, at: now };
   globalSends.push(now);
   perNumber.push(now);
@@ -61,9 +58,7 @@ function rollbackSlot(reservation) {
 }
 function runGammu(to, message) {
   return new Promise((resolve, reject) => {
-    execFile(
-      GAMMU_BIN,
-      ["sendsms", "TEXT", to, "-unicode", "-text", message],
+    execFile(GAMMU_BIN, ["sendsms", "TEXT", to, "-unicode", "-text", message],
       { timeout: 25000, windowsHide: true, encoding: "utf8", maxBuffer: 16 * 1024 },
       (error, stdout, stderr) => {
         if (error) {
@@ -71,39 +66,29 @@ function runGammu(to, message) {
           console.error("[gammu] submission failed:", detail);
           return reject(new Error("Gammu не смог передать сообщение модему. Проверь подключение и журнал сервера."));
         }
-        // stderr may contain non-fatal diagnostics; the exit code is authoritative.
-        const detail = String(stdout || stderr || "Команда Gammu завершилась успешно.").trim().slice(0, 300);
-        resolve(detail || "Команда Gammu завершилась успешно.");
-      }
-    );
+        resolve(String(stdout || stderr || "Команда Gammu завершилась успешно.").trim().slice(0, 300) || "Команда Gammu завершилась успешно.");
+      });
   });
 }
 app.get("/api/status", (_req, res) => {
   trim(globalSends);
-  res.json({
-    mode: MODE,
-    modemSendingEnabled: MODE === "gammu",
-    sentToModemLastHour: globalSends.length,
+  res.json({ mode: MODE, modemSendingEnabled: MODE === "gammu", sentToModemLastHour: globalSends.length,
     recentEvents: events.slice(0, 30),
     limits: { perNumberPerHour: MAX_PER_NUMBER_PER_HOUR, totalPerHour: MAX_GLOBAL_PER_HOUR },
-    note: "Успешная команда Gammu означает передачу SMS модему, но не подтверждает доставку на телефон."
-  });
+    note: "Успешная команда Gammu означает передачу SMS модему, но не подтверждает доставку на телефон." });
 });
 app.post("/api/send", async (req, res) => {
   const { to, message } = req.body || {};
   if (!validNumber(to)) return res.status(400).json({ error: "Укажи номер в международном формате, например +491234567890." });
   if (!allowed.has(to)) return res.status(403).json({ error: "Номер отсутствует в локальном ALLOWED_NUMBERS." });
-  if (typeof message !== "string" || !message.trim() || message.length > 300) {
+  if (typeof message !== "string" || !message.trim() || message.length > 300)
     return res.status(400).json({ error: "Текст должен содержать 1–300 символов." });
-  }
   if (MODE !== "gammu") {
     record({ type: "SIMULATION", to, status: "not_sent", detail: "Симуляция: SMS не отправлялось." });
     return res.json({ ok: true, mode: MODE, submitted: false, status: "simulated_not_sent" });
   }
   const reservation = reserveSlot(to);
-  if (!reservation) {
-    return res.status(429).json({ error: "Достигнут тестовый лимит: 3 отправки на номер в час и 10 всего в час." });
-  }
+  if (!reservation) return res.status(429).json({ error: "Достигнут тестовый лимит: 3 отправки на номер в час и 10 всего в час." });
   try {
     const output = await runGammu(to, message.trim());
     record({ type: "GSM_MODEM", to, status: "submitted_to_modem", detail: output });
@@ -114,9 +99,5 @@ app.post("/api/send", async (req, res) => {
     res.status(502).json({ error: error.message });
   }
 });
-if (require.main === module) {
-  app.listen(PORT, "127.0.0.1", () => {
-    console.log(`Local GSM SMS console: http://127.0.0.1:${PORT} (mode: ${MODE})`);
-  });
-}
+if (require.main === module) app.listen(PORT, "127.0.0.1", () => console.log(`Local GSM SMS console: http://127.0.0.1:${PORT} (mode: ${MODE})`));
 module.exports = { app, validNumber, trim, reserveSlot, rollbackSlot, sends, globalSends, events };
