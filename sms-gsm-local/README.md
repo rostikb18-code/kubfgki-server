@@ -1,32 +1,37 @@
 # Local GSM SMS Console
 
-A small local control panel for a GSM USB modem/SIM connected to the computer running this server. It does not use Twilio or third-party registration forms.
+Локальная панель для отправки одиночных тестовых SMS через GSM USB-модем и SIM-карту. Twilio и внешние сайты регистрации не используются.
 
-## What the 159 archive contains
-The supplied `159(1).zip` is a compiled Android package (manifest, DEX and assets), not a recoverable Android source project. Its `assets/services.json` contains old third-party registration endpoints and embedded session cookies. This project deliberately does not replay those requests or reuse those cookies.
-
-## Requirements
+## Состав и запуск
 - Node.js 20+
-- A GSM USB modem with an active SIM, connected to this computer
-- Gammu installed and configured for that modem (`gammu --identify` should work)
-- A destination number you own or are authorized to test
+- GSM USB-модем с активной SIM-картой
+- Gammu, настроенный так, чтобы команда `gammu --identify` находила модем
 
-The phone/computer public IP is not an SMS transport. The modem sends through the SIM and mobile operator. This server binds only to localhost.
+```bash
+cp .env.example .env
+npm install
+npm test
+npm start
+```
 
-## Run
-1. Install and configure Gammu for the connected modem.
-2. Copy `.env.example` to `.env`.
-3. Set `SMS_MODE=gammu` and add your own test number to `ALLOWED_NUMBERS`.
-4. Run `npm install`, then `npm start`.
-5. Open `http://127.0.0.1:3000`.
+По умолчанию включён режим `simulate`: он ничего не отправляет. Для локального теста через модем установите `SMS_MODE=gammu` и внесите собственный тестовый номер в `ALLOWED_NUMBERS` в формате E.164, например `+491234567890`. Не публикуйте файл `.env`.
 
-Default mode is simulation. Real mode submits a single message when you press Send. Test limits: 3 messages per allowlisted number per hour and 10 total per hour. There is no auto-repeat, bulk mode, automated calling, or third-party website trigger.
+Панель доступна только на компьютере с сервером: http://127.0.0.1:3000. Публичный IP компьютера или телефона сам по себе не является SMS-шлюзом: отправка идёт через SIM-карту в модеме.
 
-## Status accuracy
-A successful Gammu response means the modem accepted the SMS for transmission. It does not prove delivery to the recipient handset. Delivery receipts depend on modem, network and configuration and are not inferred by this panel.
+## Зафиксированные ограничения
+- Только ручная отправка одного сообщения за одно нажатие.
+- Только номера из локального `ALLOWED_NUMBERS`.
+- Не более 3 отправок на один разрешённый номер за час.
+- Не более 10 отправок суммарно за час.
+- Нет массового режима, авто-повторов, автоматических звонков или вызова сторонних форм регистрации.
+- Лимит резервируется синхронно до обращения к модему; при неудаче отправки резерв освобождается.
+- Кириллица передаётся с параметром Gammu `-unicode`.
+
+## Точность статусов
+Успешный код завершения Gammu означает, что команда передала сообщение модему. Это не доказывает доставку на телефон. Для подтверждения доставки нужны поддержка и настройка отчётов доставки у модема и оператора.
 
 ## API
 - `GET /api/status`
-- `POST /api/send` with `{"to":"+491234567890","message":"Test message"}`
+- `POST /api/send`: `{"to":"+491234567890","message":"Тестовое сообщение"}`
 
-Keep `.env` private. Never commit modem credentials or SIM PINs.
+Сервер слушает только `127.0.0.1`; журнал хранится в памяти и очищается при перезапуске.
